@@ -186,6 +186,15 @@ input:focus{border-color:var(--ac);box-shadow:0 0 0 4px #8b5cf640}
 h1{direction:rtl;font-size:2.1rem}
 #live{background:#f59e0b;color:#2e1065;font-weight:800}
 .card{border-top:4px solid #f59e0b}
+/* اشتراک صفحه: پنجرهٔ بزرگ، تمام‌صفحه، دوربین شناور */
+.tile.screen-main{grid-column:1/-1;order:-2;aspect-ratio:16/9;max-height:calc(100dvh - 215px);width:100%;border-color:#f59e0b}
+.tile:fullscreen{width:100%;height:100%;aspect-ratio:auto;max-height:none;border-radius:0;background:#000}
+.tile:fullscreen video{width:100%;height:100%;object-fit:contain}
+.tile .fs{position:absolute;top:8px;right:8px;z-index:3;padding:6px 12px;border-radius:99px;background:#000a;color:#fff;border:1px solid #ffffff55;font-size:.8rem}
+#camPip{position:fixed;z-index:30;left:calc(50% - 110px);bottom:112px;width:min(220px,42vw);aspect-ratio:4/3;border-radius:18px;overflow:hidden;border:2px solid #8b5cf6;box-shadow:0 16px 40px #0009;cursor:grab;touch-action:none;background:#000}
+#camPip:active{cursor:grabbing}
+#camPip video{width:100%;height:100%;object-fit:cover;display:block}
+#camPip span{position:absolute;bottom:6px;right:8px;background:#000a;color:#fff;padding:2px 10px;border-radius:99px;font-size:.75rem;pointer-events:none}
 </style>
 </head>
 <body>
@@ -425,8 +434,12 @@ function addTile(label, stream, isMe) {
   const v = Object.assign(document.createElement('video'), { autoplay: true, playsInline: true, muted: isMe, srcObject: stream });
   const s = document.createElement('span');
   s.textContent = label;
-  tile.append(v, s, document.createElement('b'));
+  const fs = document.createElement('button');
+  fs.className = 'fs'; fs.textContent = '⛶ تمام‌صفحه'; fs.title = 'تمام‌صفحه کردن این پنجره';
+  fs.onclick = e => { e.stopPropagation(); if (document.fullscreenElement) document.exitFullscreen(); else tile.requestFullscreen?.().catch(() => tile.classList.toggle('big')); };
+  tile.append(v, s, document.createElement('b'), fs);
   tile.onclick = () => tile.classList.toggle('big');
+  tile.ondblclick = () => fs.click();
   $('grid').append(tile);
   return tile;
 }
@@ -478,8 +491,14 @@ function sync() {
   renderPeople();
 }
 function badges() {
-  calls.forEach((e, id) => e.tile?.classList.toggle('main', id === roster[0]?.id));
-  $('grid').firstElementChild?.classList.toggle('main', isAdmin);
+  const sharer = roster.find(p => p.screen);
+  calls.forEach((e, id) => {
+    e.tile?.classList.toggle('main', !sharer && id === roster[0]?.id);
+    e.tile?.classList.toggle('screen-main', id === sharer?.id);
+  });
+  const mine = $('grid').firstElementChild;
+  mine?.classList.toggle('main', isAdmin && !sharer);
+  if (!screenTrack) mine?.classList.toggle('screen-main', sharer?.id === me?.id);
   calls.forEach((e, id) => badge(e.tile, person(id)?.hand ? 'hand' : ''));
   badge($('grid').firstElementChild, handUp ? 'hand' : '');
 }
@@ -492,8 +511,8 @@ function flash(id) {
 
 /* ---------- مدیر ---------- */
 function publish() {
-  roster = [{ id: me.id, name: myName + ' (مدیر)', hand: handUp },
-    ...[...students].map(([id, s]) => ({ id, name: s.name, hand: s.hand, ping: s.ping, study: s.study }))];
+  roster = [{ id: me.id, name: myName + ' (مدیر)', hand: handUp, screen: !!screenTrack },
+    ...[...students].map(([id, s]) => ({ id, name: s.name, hand: s.hand, ping: s.ping, study: s.study, screen: !!s.screen }))];
   students.forEach(s => s.conn.send({ t: 'state', roster, rules, poll: pollView() }));
   sync();
   renderPoll(pollView());
@@ -532,6 +551,7 @@ function accept(conn) {
     s.seen = Date.now();
     if (d.t === 'ping') { s.ping = Number.isFinite(d.last) ? Math.round(d.last) : null; s.study = Math.min(10080, Math.max(0, Math.round(+d.study) || 0)); return conn.send({ t: 'pong', at: d.at }); }
     if (d.t === 'hand') { s.hand = !!d.up; publish(); }
+    if (d.t === 'screen') { s.screen = !!d.up; publish(); }
     if (d.t === 'vote' && poll?.open && d.poll === poll.id && Number.isInteger(d.i) && d.i >= 0 && d.i < poll.options.length && !poll.votes.has(s.uid)) {
       poll.votes.set(s.uid, d.i); publish();
     }
@@ -843,7 +863,7 @@ async function limit(call) {
     const params = sender.getParameters();
     if (!params.encodings?.length) return;
     const low = saver || weak;
-    params.encodings[0].maxBitrate = low ? 120000 : 500000;
+    params.encodings[0].maxBitrate = low ? 120000 : (screenTrack ? 1500000 : 500000);
     params.encodings[0].scaleResolutionDownBy = low && !screenTrack ? 2 : 1;
     await sender.setParameters(params);
   } catch (e) {}
@@ -1023,11 +1043,36 @@ function showVideo(track) {
   const v = $('grid').querySelector('video');
   if (v) v.srcObject = new MediaStream([track]);
 }
+let camPip = null;
+function showCamPip() {
+  hideCamPip();
+  if (!camTrack) return;
+  camPip = document.createElement('div'); camPip.id = 'camPip'; camPip.title = 'دوربین شما — برای جابه‌جایی بکشید';
+  const v = Object.assign(document.createElement('video'), { autoplay: true, playsInline: true, muted: true, srcObject: new MediaStream([camTrack]) });
+  const s = document.createElement('span'); s.textContent = 'دوربین شما · بکشید';
+  camPip.append(v, s); document.body.append(camPip);
+  camPip.onpointerdown = e => {
+    const r = camPip.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
+    camPip.setPointerCapture(e.pointerId);
+    camPip.onpointermove = ev => {
+      camPip.style.left = Math.min(Math.max(0, ev.clientX - dx), innerWidth - r.width) + 'px';
+      camPip.style.top = Math.min(Math.max(0, ev.clientY - dy), innerHeight - r.height) + 'px';
+      camPip.style.bottom = 'auto';
+    };
+    camPip.onpointerup = () => camPip.onpointermove = null;
+  };
+}
+function hideCamPip() { camPip?.remove(); camPip = null; }
+function notifyScreen() { if (isAdmin) publish(); else if (hub?.open) hub.send({ t: 'screen', up: !!screenTrack }); }
 function stopScreen() {
   screenTrack?.stop();
   screenTrack = null;
   $('screen').classList.remove('primary');
+  $('grid').firstElementChild?.classList.remove('screen-main');
+  hideCamPip();
   showVideo(camTrack);
+  notifyScreen();
+  badges();
 }
 $('screen').onclick = async () => {
   if (!local) return;
@@ -1035,10 +1080,15 @@ $('screen').onclick = async () => {
   if (!isAdmin && !rules.screenOk) return status('اشتراک صفحه نیاز به اجازه مدیر دارد');
   if (!navigator.mediaDevices.getDisplayMedia) return status('این مرورگر اشتراک صفحه ندارد');
   try {
-    screenTrack = (await navigator.mediaDevices.getDisplayMedia({ video: true })).getVideoTracks()[0];
+    screenTrack = (await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 } })).getVideoTracks()[0];
+    screenTrack.contentHint = 'detail';
     screenTrack.onended = stopScreen;
     showVideo(screenTrack);
     $('screen').classList.add('primary');
+    $('grid').firstElementChild?.classList.add('screen-main');
+    showCamPip();
+    notifyScreen();
+    status('در حال اشتراک صفحه — دوربین شما شناور است و جابه‌جا می‌شود');
   } catch (e) {}
 };
 $('flip').onclick = async () => {
